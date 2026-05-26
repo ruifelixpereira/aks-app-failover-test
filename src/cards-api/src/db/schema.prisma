@@ -1,0 +1,59 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlserver"
+  url      = env("DATABASE_URL")
+}
+
+model Card {
+  id              String            @id @default(uuid())
+  customerId      String
+  linkedAccountId String
+  maskedPan       String
+  last4           String            @db.Char(4)
+  cardNetwork     String            @db.VarChar(32)
+  cardType        String            @db.VarChar(32)
+  status          String            @default("ACTIVE") @db.VarChar(32)
+  availableLimit  Decimal?          @db.Decimal(18, 2)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  transactions    CardTransaction[]
+
+  @@index([customerId])
+  @@index([linkedAccountId])
+}
+
+model CardTransaction {
+  id                String   @id @default(uuid())
+  cardId            String
+  linkedAccountId   String
+  merchantName      String
+  merchantCategory  String
+  amount            Decimal  @db.Decimal(18, 2)
+  currency          String   @db.Char(3)
+  direction         String   @db.VarChar(32)
+  authorizationCode String?
+  status            String   @default("BOOKED") @db.VarChar(32)
+  bookedAt          DateTime
+  createdAt         DateTime @default(now())
+  card              Card     @relation(fields: [cardId], references: [id])
+
+  @@index([cardId, bookedAt])
+  @@index([linkedAccountId, bookedAt])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  key          String
+  resourceType String
+  requestHash  String
+  resourceId   String?
+  responseCode Int
+  responseBody String   @db.NVarChar(Max)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([key, resourceType])
+}

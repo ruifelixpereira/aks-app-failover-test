@@ -1,0 +1,249 @@
+global:
+  namespace: banking
+  createNamespace: true
+  environment: dev
+  ingress:
+    enabled: true
+    className: nginx
+    host: ""
+    annotations: {}
+    tls: []
+  keyVault:
+    name: ""
+    tenantId: ""
+  imagePullSecrets: []
+  topologySpread:
+    zoneKey: topology.kubernetes.io/zone
+    hostKey: kubernetes.io/hostname
+
+frontend:
+  name: frontend-web
+  replicaCount: 1
+  image:
+    repository: ""
+    tag: latest
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    name: frontend-web
+    clientId: ""
+  service:
+    port: 80
+    targetPort: 8080
+  containerPort: 8080
+  probes:
+    liveness:
+      path: /
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+  env:
+    static:
+      NODE_ENV: production
+    secretRefs:
+      REACT_APP_API_BASE_URL: REACT_APP_API_BASE_URL
+  secretProvider:
+    className: frontend-web-kv
+    secretName: frontend-web-secrets
+    objects:
+      - objectName: frontend-api-base-url
+        objectType: secret
+        key: REACT_APP_API_BASE_URL
+
+accountsApi:
+  name: accounts-api
+  replicaCount: 1
+  image:
+    repository: ""
+    tag: latest
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    name: accounts-api
+    clientId: ""
+  service:
+    port: 80
+    targetPort: 3000
+  containerPort: 3000
+  probes:
+    liveness:
+      path: /health
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+  env:
+    static:
+      NODE_ENV: production
+      BANKING__CARDS__BASE_URL: http://cards-api.banking.svc.cluster.local
+      BANKING__STATEMENTS__CONTAINER: statements
+    secretRefs:
+      ConnectionStrings__AccountsDb: accounts-sql-connection-string
+      Storage__ConnectionString: storage-connection-string
+  secretProvider:
+    className: accounts-api-kv
+    secretName: accounts-api-secrets
+    objects:
+      - objectName: accounts-sql-connection-string
+        objectType: secret
+        key: accounts-sql-connection-string
+      - objectName: storage-connection-string
+        objectType: secret
+        key: storage-connection-string
+
+cardsApi:
+  name: cards-api
+  replicaCount: 1
+  image:
+    repository: ""
+    tag: latest
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    name: cards-api
+    clientId: ""
+  service:
+    port: 80
+    targetPort: 3001
+  containerPort: 3001
+  probes:
+    liveness:
+      path: /health
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+  env:
+    static:
+      NODE_ENV: production
+    secretRefs:
+      ConnectionStrings__CardsDb: cards-sql-connection-string
+  secretProvider:
+    className: cards-api-kv
+    secretName: cards-api-secrets
+    objects:
+      - objectName: cards-sql-connection-string
+        objectType: secret
+        key: cards-sql-connection-string
+
+statementWorker:
+  name: statement-worker
+  replicaCount: 1
+  image:
+    repository: ""
+    tag: latest
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    name: statement-worker
+    clientId: ""
+  containerPort: 3000
+  command: []
+  args: []
+  probes:
+    liveness:
+      path: /health
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readiness:
+      path: /health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 750m
+      memory: 768Mi
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+  env:
+    static:
+      NODE_ENV: production
+      SERVICE_MODE: statement-worker
+      BANKING__CARDS__BASE_URL: http://cards-api.banking.svc.cluster.local
+      BANKING__STATEMENTS__CONTAINER: statements
+    secretRefs:
+      ConnectionStrings__AccountsDb: accounts-sql-connection-string
+      Storage__ConnectionString: storage-connection-string
+  secretProvider:
+    className: statement-worker-kv
+    secretName: statement-worker-secrets
+    objects:
+      - objectName: accounts-sql-connection-string
+        objectType: secret
+        key: accounts-sql-connection-string
+      - objectName: storage-connection-string
+        objectType: secret
+        key: storage-connection-string

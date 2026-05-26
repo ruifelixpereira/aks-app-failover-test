@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.accountsApi.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "banking-app.labels" . | nindent 4 }}
+    {{- include "banking-app.selectorLabels" (dict "name" .Values.accountsApi.name) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "banking-app.selectorLabels" (dict "name" .Values.accountsApi.name) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.accountsApi.service.port }}
+      targetPort: {{ .Values.accountsApi.service.targetPort }}

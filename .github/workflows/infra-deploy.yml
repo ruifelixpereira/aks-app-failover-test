@@ -1,0 +1,158 @@
+# NOTE: .github/workflows/deploy.yml already deploys infrastructure as part of the full app release path.
+# This workflow adds a dedicated infra-only path for controlled Bicep validation and deployment.
+# Expected secrets: AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_SQL_ADMIN_PASSWORD
+# Expected vars: RESOURCE_GROUP_NAME (optional), LOCATION (optional), AZURE_NAME_PREFIX (optional)
+name: Deploy Azure infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - prod
+  push:
+    branches:
+      - main
+    paths:
+      - infra/**
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: banking-infra-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'prod' }}
+  cancel-in-progress: false
+
+env:
+  DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'prod' }}
+  PARAM_FILE: infra/parameters/${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'prod' }}.bicepparam
+  LOCATION: ${{ vars.LOCATION || 'northeurope' }}
+  NAME_PREFIX: ${{ vars.AZURE_NAME_PREFIX || 'banking' }}
+  RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+
+jobs:
+  validate:
+    name: Validate and preview infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Resolve deployment settings
+        id: settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          RESOURCE_GROUP="${RESOURCE_GROUP_NAME:-}"
+          if [ -z "$RESOURCE_GROUP" ]; then
+            RESOURCE_GROUP="${NAME_PREFIX}-${DEPLOY_ENV}-rg"
+          fi
+
+          echo "resource_group_name=$RESOURCE_GROUP" >> "$GITHUB_OUTPUT"
+          echo "parameter_file=${PARAM_FILE}" >> "$GITHUB_OUTPUT"
+          echo "deploy_env=${DEPLOY_ENV}" >> "$GITHUB_OUTPUT"
+          echo "location=${LOCATION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Bicep
+        shell: bash
+        run: |
+          set -euo pipefail
+          az bicep build --file infra/main.bicep
+
+      - name: What-if preview
+        shell: bash
+        env:
+          AZURE_SQL_ADMIN_PASSWORD: ${{ secrets.AZURE_SQL_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          az deployment group what-if \
+            --name "infra-whatif-${DEPLOY_ENV}-${GITHUB_RUN_ID}" \
+            --resource-group "${{ steps.settings.outputs.resource_group_name }}" \
+            --template-file infra/main.bicep \
+            --parameters "${{ steps.settings.outputs.parameter_file }}" \
+            --parameters location="${{ steps.settings.outputs.location }}" \
+            --result-format FullResourcePayloads \
+            --output jsonc
+
+  deploy:
+    name: Deploy infrastructure
+    needs: validate
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'prod' }}
+    outputs:
+      resource_group_name: ${{ steps.deploy.outputs.resource_group_name }}
+      aks_cluster_name: ${{ steps.deploy.outputs.aks_cluster_name }}
+      acr_login_server: ${{ steps.deploy.outputs.acr_login_server }}
+      key_vault_name: ${{ steps.deploy.outputs.key_vault_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Resolve deployment settings
+        id: settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          RESOURCE_GROUP="${RESOURCE_GROUP_NAME:-}"
+          if [ -z "$RESOURCE_GROUP" ]; then
+            RESOURCE_GROUP="${NAME_PREFIX}-${DEPLOY_ENV}-rg"
+          fi
+
+          echo "resource_group_name=$RESOURCE_GROUP" >> "$GITHUB_OUTPUT"
+          echo "parameter_file=${PARAM_FILE}" >> "$GITHUB_OUTPUT"
+          echo "deploy_env=${DEPLOY_ENV}" >> "$GITHUB_OUTPUT"
+          echo "location=${LOCATION}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Bicep
+        id: deploy
+        shell: bash
+        env:
+          AZURE_SQL_ADMIN_PASSWORD: ${{ secrets.AZURE_SQL_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OUTPUTS=$(az deployment group create \
+            --name "infra-${DEPLOY_ENV}-${GITHUB_RUN_ID}" \
+            --resource-group "${{ steps.settings.outputs.resource_group_name }}" \
+            --template-file infra/main.bicep \
+            --parameters "${{ steps.settings.outputs.parameter_file }}" \
+            --parameters location="${{ steps.settings.outputs.location }}" \
+            --query properties.outputs \
+            --output json)
+
+          echo "resource_group_name=${{ steps.settings.outputs.resource_group_name }}" >> "$GITHUB_OUTPUT"
+          echo "aks_cluster_name=$(echo "$OUTPUTS" | jq -r '.aksClusterName.value')" >> "$GITHUB_OUTPUT"
+          echo "acr_login_server=$(echo "$OUTPUTS" | jq -r '.acrLoginServer.value')" >> "$GITHUB_OUTPUT"
+          echo "key_vault_name=$(echo "$OUTPUTS" | jq -r '.keyVaultName.value')" >> "$GITHUB_OUTPUT"
+
+      - name: Write deployment summary
+        shell: bash
+        run: |
+          {
+            echo '### Infrastructure deployment outputs'
+            echo ''
+            echo "- Resource group: ${{ steps.deploy.outputs.resource_group_name }}"
+            echo "- AKS cluster: ${{ steps.deploy.outputs.aks_cluster_name }}"
+            echo "- ACR login server: ${{ steps.deploy.outputs.acr_login_server }}"
+            echo "- Key Vault: ${{ steps.deploy.outputs.key_vault_name }}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,254 @@
+name: Deploy banking platform
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - prod
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: banking-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'prod' }}
+  AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  AZURE_LOCATION: ${{ vars.AZURE_LOCATION || 'northeurope' }}
+  AZURE_NAME_PREFIX: ${{ vars.AZURE_NAME_PREFIX || 'banking' }}
+  AZURE_SQL_ADMIN_LOGIN: ${{ vars.AZURE_SQL_ADMIN_LOGIN || 'sqladminbanking' }}
+  BANKING_INGRESS_HOST: ${{ vars.BANKING_INGRESS_HOST }}
+  HELM_RELEASE_NAME: banking-app
+  HELM_CHART_PATH: deploy/helm/banking-app
+  NAMESPACE: banking
+
+jobs:
+  validate-artifacts:
+    runs-on: ubuntu-latest
+    outputs:
+      frontend_dockerfile: ${{ steps.check.outputs.frontend_dockerfile }}
+      accounts_dockerfile: ${{ steps.check.outputs.accounts_dockerfile }}
+      cards_dockerfile: ${{ steps.check.outputs.cards_dockerfile }}
+      all_dockerfiles: ${{ steps.check.outputs.all_dockerfiles }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - id: check
+        name: Check deployable artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          frontend=false
+          accounts=false
+          cards=false
+
+          [ -f src/frontend/Dockerfile ] && frontend=true
+          [ -f src/accounts-api/Dockerfile ] && accounts=true
+          [ -f src/cards-api/Dockerfile ] && cards=true
+
+          echo "frontend_dockerfile=$frontend" >> "$GITHUB_OUTPUT"
+          echo "accounts_dockerfile=$accounts" >> "$GITHUB_OUTPUT"
+          echo "cards_dockerfile=$cards" >> "$GITHUB_OUTPUT"
+
+          if [ "$frontend" = true ] && [ "$accounts" = true ] && [ "$cards" = true ]; then
+            echo "all_dockerfiles=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "all_dockerfiles=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::One or more Dockerfiles are missing. Infrastructure deployment will continue, but Helm release is skipped until application images exist."
+          fi
+
+  ensure-acr:
+    needs: validate-artifacts
+    runs-on: ubuntu-latest
+    outputs:
+      acr_name: ${{ steps.acr.outputs.acr_name }}
+      acr_login_server: ${{ steps.acr.outputs.acr_login_server }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Ensure ACR exists
+        id: acr
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACR_NAME=$(echo "${AZURE_NAME_PREFIX}${DEPLOY_ENV}acr" | tr -d '-' | tr '[:upper:]' '[:lower:]')
+          TAGS=$(printf '{"environment":"%s","workload":"banking","managedBy":"github-actions"}' "$DEPLOY_ENV")
+
+          az deployment group create \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file infra/modules/acr.bicep \
+            --parameters acrName="$ACR_NAME" location="$AZURE_LOCATION" tags="$TAGS" aksKubeletPrincipalId='' \
+            --only-show-errors
+
+          ACR_LOGIN_SERVER=$(az acr show --resource-group "$AZURE_RESOURCE_GROUP" --name "$ACR_NAME" --query loginServer -o tsv)
+
+          echo "acr_name=$ACR_NAME" >> "$GITHUB_OUTPUT"
+          echo "acr_login_server=$ACR_LOGIN_SERVER" >> "$GITHUB_OUTPUT"
+
+  build-images:
+    needs: [validate-artifacts, ensure-acr]
+    if: needs.validate-artifacts.outputs.all_dockerfiles == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: frontend-web
+            context: .
+            dockerfile: src/frontend/Dockerfile
+          - service: accounts-api
+            context: .
+            dockerfile: src/accounts-api/Dockerfile
+          - service: cards-api
+            context: .
+            dockerfile: src/cards-api/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR
+        shell: bash
+        run: az acr login --name "${{ needs.ensure-acr.outputs.acr_name }}"
+
+      - name: Build and push image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="${{ needs.ensure-acr.outputs.acr_login_server }}/banking/${{ matrix.service }}:${GITHUB_SHA}"
+          docker build --file "${{ matrix.dockerfile }}" --tag "$IMAGE" "${{ matrix.context }}"
+          docker push "$IMAGE"
+
+  deploy-infra:
+    needs: [ensure-acr, build-images]
+    if: always() && needs.ensure-acr.result == 'success' && (needs.build-images.result == 'success' || needs.build-images.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      aks_cluster_name: ${{ steps.deploy.outputs.aks_cluster_name }}
+      acr_login_server: ${{ steps.deploy.outputs.acr_login_server }}
+      keyvault_name: ${{ steps.deploy.outputs.keyvault_name }}
+      ingress_host: ${{ steps.deploy.outputs.ingress_host }}
+      tenant_id: ${{ steps.deploy.outputs.tenant_id }}
+      frontend_identity_client_id: ${{ steps.deploy.outputs.frontend_identity_client_id }}
+      accounts_identity_client_id: ${{ steps.deploy.outputs.accounts_identity_client_id }}
+      cards_identity_client_id: ${{ steps.deploy.outputs.cards_identity_client_id }}
+      statement_identity_client_id: ${{ steps.deploy.outputs.statement_identity_client_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Azure infrastructure
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEPLOYMENT_NAME="banking-${DEPLOY_ENV}-${GITHUB_RUN_ID}"
+          EXTRA_PARAMS=()
+
+          if [ -n "${BANKING_INGRESS_HOST}" ]; then
+            EXTRA_PARAMS+=(ingressHost="$BANKING_INGRESS_HOST")
+          fi
+
+          OUTPUTS=$(az deployment group create \
+            --name "$DEPLOYMENT_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters "infra/parameters/${DEPLOY_ENV}.bicepparam" \
+            --parameters prefix="$AZURE_NAME_PREFIX" location="$AZURE_LOCATION" sqlAdministratorLogin="$AZURE_SQL_ADMIN_LOGIN" sqlAdministratorPassword="${{ secrets.AZURE_SQL_ADMIN_PASSWORD }}" "${EXTRA_PARAMS[@]}" \
+            --query properties.outputs \
+            --output json)
+
+          TENANT_ID=$(az account show --query tenantId -o tsv)
+          echo "tenant_id=$TENANT_ID" >> "$GITHUB_OUTPUT"
+          echo "aks_cluster_name=$(echo "$OUTPUTS" | jq -r '.aksClusterName.value')" >> "$GITHUB_OUTPUT"
+          echo "acr_login_server=$(echo "$OUTPUTS" | jq -r '.acrLoginServer.value')" >> "$GITHUB_OUTPUT"
+          echo "keyvault_name=$(echo "$OUTPUTS" | jq -r '.keyVaultName.value')" >> "$GITHUB_OUTPUT"
+          echo "ingress_host=$(echo "$OUTPUTS" | jq -r '.ingressHost.value')" >> "$GITHUB_OUTPUT"
+          echo "frontend_identity_client_id=$(echo "$OUTPUTS" | jq -r '.frontendIdentityClientId.value')" >> "$GITHUB_OUTPUT"
+          echo "accounts_identity_client_id=$(echo "$OUTPUTS" | jq -r '.accountsApiIdentityClientId.value')" >> "$GITHUB_OUTPUT"
+          echo "cards_identity_client_id=$(echo "$OUTPUTS" | jq -r '.cardsApiIdentityClientId.value')" >> "$GITHUB_OUTPUT"
+          echo "statement_identity_client_id=$(echo "$OUTPUTS" | jq -r '.statementWorkerIdentityClientId.value')" >> "$GITHUB_OUTPUT"
+
+  deploy-app:
+    needs: [validate-artifacts, deploy-infra, build-images]
+    if: needs.validate-artifacts.outputs.all_dockerfiles == 'true' && needs.deploy-infra.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.15.4
+
+      - name: Setup kubectl
+        uses: azure/use-kubectl@v4
+        with:
+          version: v1.30.0
+
+      - name: Get AKS credentials
+        shell: bash
+        run: az aks get-credentials --resource-group "$AZURE_RESOURCE_GROUP" --name "${{ needs.deploy-infra.outputs.aks_cluster_name }}" --overwrite-existing
+
+      - name: Helm upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          helm upgrade --install "$HELM_RELEASE_NAME" "$HELM_CHART_PATH" \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --values "$HELM_CHART_PATH/values.yaml" \
+            --values "$HELM_CHART_PATH/values-${DEPLOY_ENV}.yaml" \
+            --set global.keyVault.name="${{ needs.deploy-infra.outputs.keyvault_name }}" \
+            --set global.keyVault.tenantId="${{ needs.deploy-infra.outputs.tenant_id }}" \
+            --set global.ingress.host="${{ needs.deploy-infra.outputs.ingress_host }}" \
+            --set frontend.image.repository="${{ needs.deploy-infra.outputs.acr_login_server }}/banking/frontend-web" \
+            --set frontend.image.tag="$GITHUB_SHA" \
+            --set frontend.serviceAccount.clientId="${{ needs.deploy-infra.outputs.frontend_identity_client_id }}" \
+            --set accountsApi.image.repository="${{ needs.deploy-infra.outputs.acr_login_server }}/banking/accounts-api" \
+            --set accountsApi.image.tag="$GITHUB_SHA" \
+            --set accountsApi.serviceAccount.clientId="${{ needs.deploy-infra.outputs.accounts_identity_client_id }}" \
+            --set cardsApi.image.repository="${{ needs.deploy-infra.outputs.acr_login_server }}/banking/cards-api" \
+            --set cardsApi.image.tag="$GITHUB_SHA" \
+            --set cardsApi.serviceAccount.clientId="${{ needs.deploy-infra.outputs.cards_identity_client_id }}" \
+            --set statementWorker.image.repository="${{ needs.deploy-infra.outputs.acr_login_server }}/banking/accounts-api" \
+            --set statementWorker.image.tag="$GITHUB_SHA" \
+            --set statementWorker.serviceAccount.clientId="${{ needs.deploy-infra.outputs.statement_identity_client_id }}"

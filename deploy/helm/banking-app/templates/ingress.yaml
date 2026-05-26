@@ -1,0 +1,46 @@
+{{- if .Values.global.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: banking-routes
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "banking-app.labels" . | nindent 4 }}
+  annotations:
+    {{- range $key, $value := .Values.global.ingress.annotations }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.global.ingress.className }}
+  {{- if .Values.global.ingress.tls }}
+  tls:
+    {{- toYaml .Values.global.ingress.tls | nindent 4 }}
+  {{- end }}
+  rules:
+    - {{- if .Values.global.ingress.host }}
+      host: {{ .Values.global.ingress.host }}
+      {{- end }}
+      http:
+        paths:
+          - path: /api/accounts
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.accountsApi.name }}
+                port:
+                  number: {{ .Values.accountsApi.service.port }}
+          - path: /api/cards
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.cardsApi.name }}
+                port:
+                  number: {{ .Values.cardsApi.service.port }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Values.frontend.name }}
+                port:
+                  number: {{ .Values.frontend.service.port }}
+{{- end }}

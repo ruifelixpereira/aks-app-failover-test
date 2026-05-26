@@ -1,0 +1,36 @@
+global:
+  environment: prod
+  ingress:
+    host: banking.example.com
+
+frontend:
+  replicaCount: 2
+  hpa:
+    minReplicas: 2
+    maxReplicas: 6
+  pdb:
+    minAvailable: 1
+
+accountsApi:
+  replicaCount: 2
+  hpa:
+    minReplicas: 2
+    maxReplicas: 8
+  pdb:
+    minAvailable: 1
+
+cardsApi:
+  replicaCount: 2
+  hpa:
+    minReplicas: 2
+    maxReplicas: 8
+  pdb:
+    minAvailable: 1
+
+statementWorker:
+  replicaCount: 2
+  hpa:
+    minReplicas: 2
+    maxReplicas: 6
+  pdb:
+    minAvailable: 1

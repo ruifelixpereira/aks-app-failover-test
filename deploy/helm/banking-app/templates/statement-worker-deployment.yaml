@@ -1,0 +1,110 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.statementWorker.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "banking-app.labels" . | nindent 4 }}
+    {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 4 }}
+spec:
+  replicas: {{ .Values.statementWorker.replicaCount }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "banking-app.labels" . | nindent 8 }}
+        {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 8 }}
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: {{ .Values.statementWorker.serviceAccount.name }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: {{ .Values.global.topologySpread.zoneKey }}
+                labelSelector:
+                  matchLabels:
+                    {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 20 }}
+            - weight: 50
+              podAffinityTerm:
+                topologyKey: {{ .Values.global.topologySpread.hostKey }}
+                labelSelector:
+                  matchLabels:
+                    {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 20 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ .Values.global.topologySpread.zoneKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: {{ .Values.global.topologySpread.hostKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "banking-app.selectorLabels" (dict "name" .Values.statementWorker.name) | nindent 14 }}
+      containers:
+        - name: {{ .Values.statementWorker.name }}
+          image: {{ printf "%s:%s" .Values.statementWorker.image.repository .Values.statementWorker.image.tag | quote }}
+          imagePullPolicy: {{ .Values.statementWorker.image.pullPolicy }}
+          {{- with .Values.statementWorker.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.statementWorker.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.statementWorker.containerPort }}
+          env:
+            {{- range $name, $value := .Values.statementWorker.env.static }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- range $name, $key := .Values.statementWorker.env.secretRefs }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.statementWorker.secretProvider.secretName }}
+                  key: {{ $key }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.statementWorker.probes.liveness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.statementWorker.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.statementWorker.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.statementWorker.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.statementWorker.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.statementWorker.probes.readiness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.statementWorker.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.statementWorker.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.statementWorker.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.statementWorker.probes.readiness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.statementWorker.resources | nindent 12 }}
+          volumeMounts:
+            - name: secrets-store-inline
+              mountPath: /mnt/secrets-store
+              readOnly: true
+      volumes:
+        - name: secrets-store-inline
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ .Values.statementWorker.secretProvider.className }}

@@ -1,0 +1,18 @@
+{{- range $workload := list .Values.frontend .Values.accountsApi .Values.cardsApi .Values.statementWorker }}
+{{- if $workload.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $workload.name }}
+  namespace: {{ $.Values.global.namespace }}
+  labels:
+    {{- include "banking-app.labels" $ | nindent 4 }}
+    {{- include "banking-app.selectorLabels" (dict "name" $workload.name) | nindent 4 }}
+spec:
+  minAvailable: {{ $workload.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "banking-app.selectorLabels" (dict "name" $workload.name) | nindent 6 }}
+---
+{{- end }}
+{{- end }}

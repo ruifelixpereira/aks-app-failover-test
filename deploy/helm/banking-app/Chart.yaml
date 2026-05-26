@@ -1,0 +1,6 @@
+apiVersion: v2
+name: banking-app
+description: Helm chart for the banking application deployed to AKS
+version: 0.1.0
+appVersion: "1.0.0"
+type: application

@@ -1,0 +1,69 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlserver"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id               String        @id @default(uuid())
+  customerId       String
+  iban             String        @unique
+  accountType      String        @db.VarChar(32)
+  currency         String        @db.Char(3)
+  availableBalance Decimal       @db.Decimal(18, 2)
+  ledgerBalance    Decimal       @db.Decimal(18, 2)
+  status           String        @default("ACTIVE") @db.VarChar(32)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  transactions     Transaction[]
+  statementJobs    StatementJob[]
+}
+
+model Transaction {
+  id                    String    @id @default(uuid())
+  accountId             String
+  transactionType       String    @db.VarChar(32)
+  amount                Decimal   @db.Decimal(18, 2)
+  currency              String    @db.Char(3)
+  description           String
+  reference             String?
+  counterpartyAccountId String?
+  bookedAt              DateTime
+  createdAt             DateTime  @default(now())
+  account               Account   @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, bookedAt])
+}
+
+model StatementJob {
+  id           String   @id @default(uuid())
+  accountId    String
+  fromDate     DateTime
+  toDate       DateTime
+  includeCards Boolean  @default(false)
+  exportFormat String   @db.VarChar(16)
+  status       String   @default("PENDING") @db.VarChar(32)
+  blobUrl      String?
+  createdAt    DateTime @default(now())
+  completedAt  DateTime?
+  account      Account  @relation(fields: [accountId], references: [id])
+
+  @@index([status, createdAt])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  key          String
+  resourceType String
+  requestHash  String
+  resourceId   String?
+  responseCode Int
+  responseBody String   @db.NVarChar(Max)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([key, resourceType])
+}
